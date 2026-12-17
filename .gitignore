@@ -1,0 +1,12 @@
+.build/
+*.app/
+.DS_Store
+*.zip
+*.log
+*.aiff
+*.wav
+*.m4a
+*.onnx
+*.dylib
+.env
+.env.*
