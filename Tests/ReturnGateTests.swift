@@ -43,10 +43,17 @@ import Foundation
         precondition(!ReturnGate.take(&token, field: position, tail: text, now: 120))
         token = armed()
         precondition(!ReturnGate.take(&token, field: position, tail: "B" + text.dropFirst(), now: 101))
-        for unready in ["", "     ", "Stop Flow", "Hola. Stop Flow stop Flow ", "Hola, stop flow."] {
+        for unready in ["", "     ", "Stop Flow", "Hola. Stop Flow stop Flow ", "Hola, stop flow.",
+                        "Close Wispr Flow", "Hi, close Whisper Flow!"] {
             let range = NSRange(location: 0, length: unready.utf16.count)
             let field = Insertion(selection: NSRange(location: range.length, length: 0), length: range.length)
             precondition(ReturnGate(position: field, inserted: range, tail: unready, now: 101) == nil)
+        }
+        // A regular dictation can legitimately contain these phrases.
+        for text in ["I'm done.", "Just keep listening.", "Say “Close Wispr Flow”"] {
+            let range = NSRange(location: 0, length: text.utf16.count)
+            let field = Insertion(selection: NSRange(location: range.length, length: 0), length: range.length)
+            precondition(ReturnGate(position: field, inserted: range, tail: text, now: 101) != nil)
         }
         print("One-shot Return, timeout, selection, changed text and unfinished dictation checks passed.")
     }

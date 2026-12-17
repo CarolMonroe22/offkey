@@ -3,3 +3,10 @@
 ▁O P EN ▁S K Y ▁DI VE :1.55 #0.13 @sky
 ▁O P EN ▁S K Y D IVE :1.55 #0.13 @sky
 ▁O P EN ▁S K Y ▁VA VE :1.1 #0.25 @sky
+▁O P EN ▁W H IS PER ▁F LO W :1.45 #0.16 @openFlow
+▁C LO SE ▁W H IS PER ▁F LO W :1.55 #0.16 @closeFlow
+▁KEEP ▁LI S T EN ING :1.35 #0.18 @keepListening
+▁I ' M ▁DON E :1.35 #0.18 @done
+▁HE ▁LI S T EN ING :0.8 #0.20 @keepListening
+▁HE ' S ▁LI S T EN ING :0.7 #0.10 @ignore
+▁NOT ▁DON E :1.35 #0.10 @ignore

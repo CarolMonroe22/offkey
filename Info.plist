@@ -8,11 +8,11 @@
   <key>CFBundleName</key><string>Offkey</string>
   <key>CFBundleExecutable</key><string>Offkey</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.2.2</string>
-  <key>CFBundleVersion</key><string>5</string>
+  <key>CFBundleShortVersionString</key><string>1.3</string>
+  <key>CFBundleVersion</key><string>6</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Offkey listens for “Wispr Flow”, “Stop Flow”, “Enter” and “Open Skydive” on this Mac. It doesn’t save or send your audio. Pause listening anytime from the menu bar.</string>
+  <string>Offkey listens locally for voice commands and pauses in your dictation. It doesn’t save or send your audio. Pause listening anytime from the menu bar.</string>
 </dict>
 </plist>

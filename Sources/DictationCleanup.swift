@@ -12,6 +12,7 @@ final class DictationCleanup {
     private var observed: Insertion?
     private var gate: ReturnGate?
     private var removeWake = false
+    private var doneCommand = false
     enum Phase { case settling, ready, processing, unavailable, finished }
     private var onChange: ((Phase) -> Void)?
     private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -72,7 +73,7 @@ final class DictationCleanup {
         return Insertion(selection: NSRange(location: range.location, length: range.length), length: count)
     }
 
-    private func hasFocus() -> Bool {
+    func hasFocus() -> Bool {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
               let active = Self.focused(in: pid) else { return false }
         return CFEqual(active, target)
@@ -94,8 +95,9 @@ final class DictationCleanup {
         return nil
     }
 
-    func start(onChange: @escaping (Phase) -> Void) {
+    func start(doneCommand: Bool = false, onChange: @escaping (Phase) -> Void) {
         cancel()
+        self.doneCommand = doneCommand
         self.onChange = onChange
         timer = Timer.scheduledTimer(withTimeInterval: 0.11, repeats: true) { [weak self] _ in self?.check() }
     }
@@ -203,7 +205,7 @@ final class DictationCleanup {
         let count = min(inserted.length, StopSuffix.maxTail)
         let tail = NSRange(location: NSMaxRange(inserted) - count, length: count)
         guard let text = read(tail) else { cancel(); return }
-        guard let change = StopSuffix.match(tail: text, inserted: inserted) else {
+        guard let change = StopSuffix.match(tail: text, inserted: inserted, doneCommand: doneCommand) else {
             finish(now)
             return
         }

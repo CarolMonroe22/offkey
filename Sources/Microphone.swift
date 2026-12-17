@@ -12,6 +12,17 @@ final class Microphone {
     private var session = UUID()
     // Accessed only on the model worker queue.
     private var enterListener: Detector.EnterListener?
+    private var suppressRecognition = false
+    private var resetAfterPrompt = false
+
+    /// Flush both ends of local speech playback. Do not let the prompt
+    /// complete a keyword started before the pause.
+    func suppressPrompt(_ suppress: Bool) {
+        worker.async { [weak self] in
+            self?.suppressRecognition = suppress
+            self?.resetAfterPrompt = true
+        }
+    }
 
     func listenForEnter(_ enabled: Bool, detector: Detector) {
         worker.async { [weak self] in
@@ -22,6 +33,7 @@ final class Microphone {
     private(set) var lastInput = ProcessInfo.processInfo.systemUptime
 
     func start(detector: Detector, changed: @escaping () -> Void,
+               level: @escaping (Float, TimeInterval, TimeInterval) -> Void,
                recognized: @escaping (Command, TimeInterval) -> Void) throws {
         let stream = try detector.makeStream()
         let input = engine.inputNode
@@ -46,11 +58,23 @@ final class Microphone {
             let captured = ProcessInfo.processInfo.systemUptime
             queue.async { [weak self] in
                 defer { capacity.signal() }
-                guard self != nil, ProcessInfo.processInfo.systemUptime - captured < 0.65 else { return }
+                guard let self, ProcessInfo.processInfo.systemUptime - captured < 0.65 else { return }
+                if self.suppressRecognition {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.session == key else { return }
+                        self.lastInput = captured
+                    }
+                    return
+                }
+                if self.resetAfterPrompt {
+                    stream.resetAfterPrompt()
+                    self.resetAfterPrompt = false
+                }
+                let power = samples.reduce(Float.zero) { $0 + $1 * $1 } / Float(count)
                 var match: Command?
                 var spokenAt = captured
                 stream.feed(samples, rate: rate) { match = $0 }
-                if match == nil, let listener = self?.enterListener, listener.feed(samples, rate: rate) {
+                if match == nil, let listener = self.enterListener, listener.feed(samples, rate: rate) {
                     match = .enter
                     spokenAt -= listener.quietDuration
                 }
@@ -58,6 +82,7 @@ final class Microphone {
                     guard let self, self.session == key else { return }
                     self.lastInput = captured
                     if let match, ProcessInfo.processInfo.systemUptime - captured < 0.8 { recognized(match, spokenAt) }
+                    level(power, captured, Double(count) / Double(rate))
                 }
             }
         }

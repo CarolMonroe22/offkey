@@ -1,13 +1,17 @@
 import Foundation
 
 enum Command: String {
-    case start, stop, sky, enter
+    case start, stop, sky, enter, openFlow, closeFlow, keepListening, done
     var phrase: String {
         switch self {
         case .start: return "Wispr Flow"
         case .stop: return "Stop Flow"
         case .sky: return "Open Skydive"
         case .enter: return "Enter"
+        case .openFlow: return "Open Wispr Flow"
+        case .closeFlow: return "Close Wispr Flow"
+        case .keepListening: return "Keep listening"
+        case .done: return "I'm done"
         }
     }
 }
@@ -17,6 +21,7 @@ enum DetectorError: Error { case unavailable, stream }
 /// All calls for a detector and its stream are serialized on the same worker queue.
 final class Detector {
     private let spotter: OpaquePointer
+    private let conversation: String
 
     init(model: URL, keywords: URL, score: Float = 1.1, threshold: Float = 0.25) throws {
         let suffix = "-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
@@ -39,14 +44,29 @@ final class Detector {
         config.num_trailing_blanks = 2
         config.keywords_score = score
         config.keywords_threshold = threshold
-        guard let value = SherpaOnnxCreateKeywordSpotter(&config) else { throw DetectorError.unavailable }
+        // Keep the original decoding context for Return. Adding conversational
+        // phrases to its search graph can make "Enterprise" trigger a send.
+        let lines = try String(contentsOf: keywords, encoding: .utf8).split(separator: "\n")
+        let base = lines.filter { $0.hasSuffix("@start") || $0.hasSuffix("@stop") || $0.hasSuffix("@sky") }
+        conversation = lines.filter { !base.contains($0) }.joined(separator: "/")
+        let context = base.joined(separator: "\n") + "\n"
+        let created = context.withCString { buffer in
+            config.keywords_file = nil
+            config.keywords_buf = buffer
+            config.keywords_buf_size = Int32(context.utf8.count)
+            return SherpaOnnxCreateKeywordSpotter(&config)
+        }
+        guard let value = created else { throw DetectorError.unavailable }
         spotter = value
     }
 
     deinit { SherpaOnnxDestroyKeywordSpotter(spotter) }
 
     private func newStream(enter: Bool) -> OpaquePointer? {
-        if !enter { return SherpaOnnxCreateKeywordStream(spotter) }
+        if !enter {
+            if conversation.isEmpty { return SherpaOnnxCreateKeywordStream(spotter) }
+            return SherpaOnnxCreateKeywordStreamWithKeywords(spotter, conversation)
+        }
         // "Inter" competes acoustically but is deliberately not an action.
         let words = "▁EN TER :0.9 #0.10 @enter/▁IN TER :1.15 #0.1 @ignore/▁C ENT ER :1.2 #0.12 @ignore"
         return SherpaOnnxCreateKeywordStreamWithKeywords(spotter, words)
@@ -147,6 +167,16 @@ final class Detector {
             chunksDecoded = 0
             levels.removeAll(keepingCapacity: true)
             pending = nil
+        }
+
+        // Never bridge a spoken check-in with audio from either side of it.
+        // Call on the same serial worker queue as feed().
+        func resetAfterPrompt() {
+            restart()
+            quietSamples = 0
+            leadIn.removeAll(keepingCapacity: true)
+            leadInCount = 0
+            sleeping = false
         }
 
         func feed(_ samples: [Float], rate: Int, onMatch: (Command) -> Void) {

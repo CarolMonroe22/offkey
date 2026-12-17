@@ -5,7 +5,7 @@ enum Actions {
     static let skyID = "com.openai.sky.dive"
 
     static func application(for command: Command) -> URL? {
-        guard command != .enter else { return nil }
+        guard command != .enter, command != .keepListening, command != .done else { return nil }
         let workspace = NSWorkspace.shared
         let id = command == .sky ? skyID : flowID
         var candidates = NSRunningApplication.runningApplications(withBundleIdentifier: id).compactMap { $0.bundleURL }
@@ -18,16 +18,16 @@ enum Actions {
 
     static func url(for command: Command) -> URL? {
         switch command {
-        case .start: return URL(string: "wispr-flow://start-hands-free")
-        case .stop: return URL(string: "wispr-flow://stop-hands-free")
-        case .sky, .enter: return nil
+        case .start, .openFlow: return URL(string: "wispr-flow://start-hands-free")
+        case .stop, .closeFlow: return URL(string: "wispr-flow://stop-hands-free")
+        case .sky, .enter, .keepListening, .done: return nil
         }
     }
 
     static func perform(_ command: Command, completion: @escaping (NSRunningApplication?, String?) -> Void) {
         guard command != .enter else { completion(nil, "Enter requires a finished dictation"); return }
         let label = command == .sky ? "Skydive" : "Wispr Flow"
-        if command == .stop && NSRunningApplication.runningApplications(withBundleIdentifier: flowID).isEmpty {
+        if (command == .stop || command == .closeFlow) && NSRunningApplication.runningApplications(withBundleIdentifier: flowID).isEmpty {
             completion(nil, "Wispr Flow isn’t running")
             return
         }

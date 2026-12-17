@@ -20,16 +20,24 @@ struct StopSuffix: Equatable {
     let expected: String
     let replacement: String
     static let maxTail = 128
+    private static let flowName = #"(?:wispr|whisper|wisper)[\p{Zs}\t]+flow"#
+    private static let stop = #"(?:stop[\p{Zs}\t-]*flow|close[\p{Zs}\t]+\#(flowName))"#
     private static let terminal = try! NSRegularExpression(
-        pattern: #"(?i)(?<![\p{L}\p{N}_])stop[\p{Zs}\t-]*flow(?:[\p{Zs}\t,;:.!?…-]+stop[\p{Zs}\t-]*flow)*([.!?…]?)[\p{Zs}\t]*\z"#
+        pattern: #"(?i)(?<![\p{L}\p{N}_])\#(stop)(?:[\p{Zs}\t,;:.!?…-]+\#(stop))*([.!?…]?)[\p{Zs}\t]*\z"#
+    )
+    // This is also ordinary dictation. Only trim the last occurrence when
+    // the detector explicitly identified it as the command ending the session.
+    private static let done = try! NSRegularExpression(
+        pattern: #"(?i)(?<![\p{L}\p{N}_])i['’]m[\p{Zs}\t]+done([.!?…]?)[\p{Zs}\t]*\z"#
     )
 
     /// Only the end of an observed new insertion is eligible. Never cross its
     /// left boundary, even when the previous text itself ends in "Stop Flow".
-    static func match(tail: String, inserted: NSRange) -> StopSuffix? {
+    static func match(tail: String, inserted: NSRange, doneCommand: Bool = false) -> StopSuffix? {
         let s = tail as NSString
+        let pattern = doneCommand ? done : terminal
         guard s.length > 0, s.length <= inserted.length, s.length <= maxTail,
-              let match = terminal.firstMatch(in: tail, range: NSRange(location: 0, length: s.length)),
+              let match = pattern.firstMatch(in: tail, range: NSRange(location: 0, length: s.length)),
               match.range.location > 0 || s.length == inserted.length else { return nil }
         var start = match.range.location
         func trimSpaces() {
@@ -56,7 +64,7 @@ extension StopSuffix {
     /// session. Keep "Wispr Flow is useful" and all mentions in the body.
     static func wakePrefix(head: String, inserted: NSRange) -> StopSuffix? {
         let s = head as NSString
-        let pattern = #"(?i)\A[\p{Zs}\t]*(?:wispr|whisper|wisper)[\p{Zs}\t]+flow(?:[\p{Zs}\t]*[,.:;!…-]+[\p{Zs}\t]*|[\p{Zs}\t]*\z)"#
+        let pattern = #"(?i)\A[\p{Zs}\t]*(?:open[\p{Zs}\t]+)?\#(flowName)(?:[\p{Zs}\t]*[,.:;!…-]+[\p{Zs}\t]*|[\p{Zs}\t]*\z)"#
         let matched = s.range(of: pattern, options: .regularExpression)
         guard matched.location == 0, matched.length > 0, s.length <= inserted.length,
               matched.length < s.length || s.length == inserted.length else { return nil }

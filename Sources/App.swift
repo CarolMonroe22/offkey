@@ -3,7 +3,7 @@ import AVFoundation
 import ServiceManagement
 
 @main
-final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@MainActor final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem!
     private let menu = NSMenu()
     private var detector: Detector?
@@ -20,6 +20,8 @@ final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var cleanup: DictationCleanup?
     private var startField: DictationCleanup?
     private let skydiveVoice = SkydiveVoice()
+    private let flowSession = FlowSession()
+    private var askOnPause = UserDefaults.standard.object(forKey: "AskOnPause") as? Bool ?? true
     private var actionID = UUID()
     private var timer: Timer?
     private var retry: DispatchWorkItem?
@@ -41,6 +43,8 @@ final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     print("\(command.phrase) → \(path.path) \(Actions.url(for: command)?.absoluteString ?? "")")
                 }
                 print("Enter → \(ReturnGate.prompt) when ↩ appears, once in the same field")
+                print("Open Wispr Flow / Close Wispr Flow → start / stop dictation")
+                print("Pause replies → Keep listening / I'm done")
                 print("Local model ready. Microphone unused.")
                 exit(0)
             } catch {
@@ -63,6 +67,11 @@ final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = menu
         menu.delegate = self
         menu.autoenablesItems = false
+        flowSession.feedback = { [weak self] message in
+            self?.last = message
+            self?.refresh()
+        }
+        flowSession.suppressPrompt = { [weak self] in self?.mic?.suppressPrompt($0) }
         observeSession()
         do { detector = try Self.loadDetector() }
         catch {
@@ -72,12 +81,14 @@ final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         listen()
         timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            if let mic = self.mic, !mic.isRunning || self.uptime - mic.lastInput > 5 {
-                self.resetAudio()
-            } else if self.mic == nil, !self.paused, self.blocked.isEmpty, self.retry == nil,
-                      AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
-                self.listen()
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let mic = self.mic, !mic.isRunning || self.uptime - mic.lastInput > 5 {
+                    self.resetAudio()
+                } else if self.mic == nil, !self.paused, self.blocked.isEmpty, self.retry == nil,
+                          AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+                    self.listen()
+                }
             }
         }
     }
@@ -101,12 +112,12 @@ final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification, "session")
         ]
         for (off, on, name) in signals {
-            _ = center.addObserver(forName: off, object: nil, queue: .main) { _ in setBlocked(name, true) }
-            _ = center.addObserver(forName: on, object: nil, queue: .main) { _ in setBlocked(name, false) }
+            _ = center.addObserver(forName: off, object: nil, queue: .main) { _ in MainActor.assumeIsolated { setBlocked(name, true) } }
+            _ = center.addObserver(forName: on, object: nil, queue: .main) { _ in MainActor.assumeIsolated { setBlocked(name, false) } }
         }
         for (event, flag) in [("screenIsLocked", true), ("screenIsUnlocked", false)] {
             _ = distributed.addObserver(forName: NSNotification.Name("com.apple." + event),
-                                        object: nil, queue: .main) { _ in setBlocked("lock", flag) }
+                                             object: nil, queue: .main) { _ in MainActor.assumeIsolated { setBlocked("lock", flag) } }
         }
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         if session?["CGSSessionScreenIsLocked"] as? Bool == true { blocked.insert("lock") }
@@ -114,6 +125,7 @@ final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func stopAudio() {
         actionID = UUID()
+        flowSession.cancel()
         skydiveVoice.cancel()
         startField = nil
         cleanup?.cancel()
@@ -162,6 +174,7 @@ final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let audio = Microphone()
         do {
             try audio.start(detector: detector, changed: { [weak self] in self?.resetAudio() },
+                            level: { [weak self] in self?.flowSession.sample(power: $0, time: $1, duration: $2) },
                             recognized: { [weak self] in self?.handle($0, spokenAt: $1) })
             mic = audio
             if practice { audio.listenForEnter(true, detector: detector) }
@@ -175,10 +188,35 @@ final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func handle(_ command: Command, spokenAt: TimeInterval? = nil) {
+    private func handle(_ heard: Command, spokenAt: TimeInterval? = nil) {
         guard !paused, blocked.isEmpty, mic != nil else { return }
-        // A repeated phrase must not cancel the pending launch or rearm a press.
-        guard command != .sky || !skydiveVoice.isPending else { return }
+        let command: Command
+        if practice || heard == .enter {
+            command = heard
+        } else {
+            let route = FlowPause.route(heard, phase: flowSession.phase, flow: FlowAudio.flow,
+                                        sky: FlowAudio.sky, openingSky: skydiveVoice.isPending,
+                                        canResume: heard == .keepListening && flowSession.canResume)
+            switch route {
+            case .ignore: return
+            case .finishAfterStop:
+                flowSession.disableQuestion()
+                last = "Waiting for Wispr Flow to finish"
+                refresh()
+                return
+            case .warn(let message):
+                last = message
+                refresh(symbol: "exclamationmark.circle")
+                return
+            case .dismiss:
+                flowSession.cancel()
+                startField = nil
+                last = "Dictation finished"
+                refresh()
+                return
+            case .perform(let action): command = action
+            }
+        }
         if command == .enter && !practice {
             guard let spokenAt, cleanup?.pressReturn(spokenAt: spokenAt) == true else { refresh(); return }
         } else {
@@ -187,6 +225,7 @@ final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         actionID = UUID()
         let action = actionID
+        flowSession.cancel()
         skydiveVoice.cancel()
         if !practice && command != .enter {
             cleanup?.cancel()
@@ -194,14 +233,16 @@ final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         previousCommand = command
         lastCommand = uptime
-        last = (practice ? "Recognized “" : "Last heard “") + command.phrase + "”"
+        last = (practice ? "Recognized “" : "Last heard “") + heard.phrase + "”"
         feedback?.cancel()
         refresh(symbol: "checkmark.circle.fill")
         let done = DispatchWorkItem { [weak self] in self?.refresh() }
         feedback = done
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: done)
         if !practice && command != .enter {
-            cleanup = command == .stop ? DictationCleanup.capture(startedIn: startField) : nil
+            // An idle Flow can acknowledge a stop URL. Never arm Return for
+            // unrelated typing after such a request.
+            cleanup = command == .stop && FlowAudio.flow == .active ? DictationCleanup.capture(startedIn: startField) : nil
             startField = command == .start ? DictationCleanup.capture() : nil
             if command == .sky {
                 skydiveVoice.start { [weak self] message in
@@ -212,13 +253,17 @@ final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             }
             let watch = cleanup
+            if command == .start, let owner = NSWorkspace.shared.frontmostApplication {
+                flowSession.begin(owner: owner, field: startField, ask: askOnPause)
+            }
             Actions.perform(command) { [weak self] _, error in
                 guard let self, self.actionID == action else { return }
                 if let error {
+                    self.flowSession.cancel()
                     self.last = error
                     self.refresh(symbol: "exclamationmark.circle")
                 } else if let watch, self.cleanup === watch {
-                    watch.start { [weak self, weak watch] phase in
+                    watch.start(doneCommand: heard == .done) { [weak self, weak watch] phase in
                         guard let self, let watch, self.cleanup === watch else { return }
                         switch phase {
                         case .settling:
@@ -275,9 +320,11 @@ final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         row(paused ? "Resume listening" : "Pause listening", #selector(togglePause))
         row("Test without opening apps", #selector(togglePractice)).state = practice ? .on : .off
+        row("Ask after \(Int(FlowPause.silence)) seconds of silence", #selector(toggleQuestions)).state = askOnPause ? .on : .off
         menu.addItem(.separator())
-        row("“Wispr Flow” starts dictation")
-        row("“Stop Flow” ends dictation")
+        row("“Wispr Flow” or “Open Wispr Flow” starts dictation")
+        row("“Stop Flow” or “Close Wispr Flow” finishes it")
+        row("After a pause, say “Keep listening” or “I’m done”")
         row("Say “Enter” as soon as ↩ appears (\(Int(ReturnGate.lifetime)) seconds)")
         row("“Open Skydive” starts voice input", mic != nil && !practice ? #selector(openSkydive) : nil)
         if !DictationCleanup.allowed {
@@ -307,6 +354,14 @@ final class Offkey: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openSkydive() { handle(.sky) }
+
+    @objc private func toggleQuestions() {
+        askOnPause.toggle()
+        UserDefaults.standard.set(askOnPause, forKey: "AskOnPause")
+        if !askOnPause { flowSession.disableQuestion() }
+        last = askOnPause ? "Check-ins on for your next dictation" : "Pause check-ins off"
+        refresh()
+    }
 
     @objc private func permitCleanup() { DictationCleanup.requestPermission() }
 
